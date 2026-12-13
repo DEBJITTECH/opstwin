@@ -1,0 +1,53 @@
+services:
+  opa:
+    image: openpolicyagent/opa:latest
+    container_name: opstwin-opa
+    command:
+      - "run"
+      - "--server"
+      - "--addr=0.0.0.0:8181"
+      - "/policies"
+    volumes:
+      - ./policies:/policies:ro
+    networks:
+      - opstwin_net
+    restart: unless-stopped
+
+  orchestrator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: opstwin-orchestrator
+    environment:
+      - OPA_URL=http://opa:8181
+      - SAMPLE_APPS_DIR=/workspace/sample-apps
+      - OPSTWIN_NETWORK=opstwin_net
+      - TWIN_CONTAINER_NAME=opstwin-twin
+      - TWIN_HOST_PORT=8091
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./sample-apps:/workspace/sample-apps:ro
+      - ./policies:/workspace/policies:ro
+    depends_on:
+      - opa
+    networks:
+      - opstwin_net
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: opstwin-frontend
+    ports:
+      - "3080:80"
+    depends_on:
+      - orchestrator
+    networks:
+      - opstwin_net
+    restart: unless-stopped
+
+networks:
+  opstwin_net:
+    name: opstwin_net
+    driver: bridge

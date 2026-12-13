@@ -1,0 +1,82 @@
+name: OpsTwin DevSecOps CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  python-and-sast:
+    name: Python Compile & Hardened SAST Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Python sources
+        run: python -m compileall backend/app sample-apps/hardened-api
+      - name: Verify hardened-api passes OpsTwin SAST & Dockerfile checks
+        run: |
+          python -c "
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, 'backend')
+          from app.scanner import inspect_dockerfile, run_sast
+
+          df = inspect_dockerfile(Path('sample-apps/hardened-api/Dockerfile'))
+          sast = run_sast(Path('sample-apps/hardened-api'))
+          assert not df['uses_latest_tag'], f'Floating tag found: {df}'
+          assert not df['runs_as_root'], f'Root user found: {df}'
+          assert df['has_healthcheck'], f'Missing healthcheck: {df}'
+          assert sast['high_severity_count'] == 0, f'SAST issues found: {sast}'
+          print('Hardened sample passed all SAST & Dockerfile checks!')
+          "
+
+  opa-policy-check:
+    name: OPA Rego Validation & Policy Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: open-policy-agent/setup-opa@v2
+        with:
+          version: latest
+      - name: Validate Rego syntax
+        run: opa check --strict policies/
+      - name: Verify deploy.rego blocks vulnerable input and allows hardened input
+        run: |
+          opa eval -d policies/ -i /dev/stdin "data.opstwin.deploy.result.allow" <<< '{"dockerfile":{"uses_latest_tag":true,"runs_as_root":true,"has_healthcheck":false},"sast":{"high_severity_count":2},"resources":{"memory_mb":1024}}' | grep -q "false"
+          opa eval -d policies/ -i /dev/stdin "data.opstwin.deploy.result.allow" <<< '{"dockerfile":{"uses_latest_tag":false,"runs_as_root":false,"has_healthcheck":true},"sast":{"high_severity_count":0},"resources":{"memory_mb":256}}' | grep -q "true"
+      - name: Verify mcp_guardrail.rego three-tier decisions
+        run: |
+          opa eval -d policies/ -i /dev/stdin "data.opstwin.mcp.result.decision" <<< '{"tool":"read_pod_logs","environment":"production","estimated_tokens":350,"tokens_used_today":1000,"token_budget":10000,"params_contain_secret":false}' | grep -q "allow"
+          opa eval -d policies/ -i /dev/stdin "data.opstwin.mcp.result.decision" <<< '{"tool":"restart_unhealthy_container","environment":"production","estimated_tokens":600,"tokens_used_today":1000,"token_budget":10000,"params_contain_secret":false}' | grep -q "require_approval"
+          opa eval -d policies/ -i /dev/stdin "data.opstwin.mcp.result.decision" <<< '{"tool":"delete_production_volume","environment":"production","estimated_tokens":500,"tokens_used_today":1000,"token_budget":10000,"params_contain_secret":false}' | grep -q "deny"
+
+  frontend-build:
+    name: Frontend Vite Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package.json
+      - name: Install & Build
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
+
+  compose-validate:
+    name: Validate Docker Compose Configuration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check docker compose config
+        run: docker compose config -q

@@ -1,0 +1,10 @@
+{
+  "name": "vulnerable-api",
+  "display_name": "Order Service (Unpatched)",
+  "description": "Legacy microservice with unpinned base image, root user, hardcoded secret, unsafe eval(), and over-allocated memory.",
+  "resources": {
+    "cpu_cores": 1.0,
+    "memory_mb": 1024,
+    "replicas": 2
+  }
+}
